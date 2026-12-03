@@ -1,0 +1,27 @@
+# Environment variables and secrets (NEVER commit .env)
+.env
+.env.*
+!.env.example
+
+# Python virtual environment & caches
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Local SQLite database files (revisit if persisting via git later)
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Temporary generated media / logs
+output/
+*.log
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
