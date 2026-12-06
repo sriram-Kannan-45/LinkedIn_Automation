@@ -25,7 +25,7 @@ An automated Python agent that collects daily AI and emerging technology news, g
 - [x] **Python + `uv` Setup:** Initialized project (`pyproject.toml`, `uv.lock`) with Python `3.11` and installed core packages (`requests`, `python-dotenv`, `feedparser`, `groq`).
 - [x] **Secret Hygiene:** Added `.gitignore` and `.env.example` template.
 - [x] **RSS News Collection:** Fetch, filter, and deduplicate AI/tech articles.
-- [ ] **Groq Integration:** Generate concise, professional LinkedIn posts with verified source links.
+- [x] **Groq Integration:** Generate concise, professional LinkedIn posts with verified source links.
 - [ ] **Gemini Image Generation:** Generate a relevant image/poster per post.
 - [x] **SQLite Integration:** Persist fetched articles and published post history.
 - [ ] **LinkedIn Image Upload & Post:** Upload generated images and publish image posts.
@@ -41,8 +41,10 @@ An automated Python agent that collects daily AI and emerging technology news, g
 - `.env.example` — Template listing required environment variables.
 - `linkedin_agent/rss_collector.py` — RSS news fetcher, AI relevance scorer, deduplicator, and URL verifier.
 - `linkedin_agent/storage.py` — SQLite persistence for articles, post history, daily 1-post limit, and error logging.
+- `linkedin_agent/post_generator.py` — Groq LLM LinkedIn post generator and plain-text/URL validator.
 - `tests/test_rss_collector.py` — Unit tests for the RSS collector module.
 - `tests/test_storage.py` — Unit tests for the SQLite storage module.
+- `tests/test_post_generator.py` — Unit tests for the Groq post generator module.
 
 ---
 
