@@ -1,0 +1,77 @@
+name: Daily LinkedIn AI Post
+
+on:
+  schedule:
+    # Runs daily at 13:30 UTC (08:30 EST / 09:30 EDT / 19:00 IST)
+    - cron: "30 13 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run without publishing to LinkedIn (preview only)"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-linkedin-post
+  cancel-in-progress: false
+
+jobs:
+  run-agent:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install uv and project dependencies
+        run: |
+          python -m pip install --upgrade pip uv
+          uv sync --locked
+
+      - name: Run unit tests
+        run: uv run python -m unittest discover -s tests -v
+
+      - name: Run daily LinkedIn AI agent
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          LINKEDIN_ACCESS_TOKEN: ${{ secrets.LINKEDIN_ACCESS_TOKEN }}
+          LINKEDIN_MEMBER_ID: ${{ secrets.LINKEDIN_MEMBER_ID }}
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            uv run python -m linkedin_agent.main --dry-run
+          else
+            uv run python -m linkedin_agent.main
+          fi
+
+      - name: Upload generated image artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: generated-linkedin-image
+          path: output/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Persist SQLite history to repository
+        if: ${{ inputs.dry_run != true && github.event_name != 'pull_request' }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/agent.db
+          if ! git diff --cached --quiet; then
+            git commit -m "Update SQLite post history [skip ci]"
+            git pull --rebase origin main
+            git push origin main
+          fi
