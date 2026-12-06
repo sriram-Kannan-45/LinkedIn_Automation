@@ -27,7 +27,7 @@ An automated Python agent that collects daily AI and emerging technology news, g
 - [x] **RSS News Collection:** Fetch, filter, and deduplicate AI/tech articles.
 - [ ] **Groq Integration:** Generate concise, professional LinkedIn posts with verified source links.
 - [ ] **Gemini Image Generation:** Generate a relevant image/poster per post.
-- [ ] **SQLite Integration:** Persist fetched articles and published post history.
+- [x] **SQLite Integration:** Persist fetched articles and published post history.
 - [ ] **LinkedIn Image Upload & Post:** Upload generated images and publish image posts.
 - [ ] **GitHub Actions Automation:** Daily scheduled workflow.
 
@@ -40,7 +40,9 @@ An automated Python agent that collects daily AI and emerging technology news, g
 - `.gitignore` — Excludes `.env`, `.venv/`, caches, local SQLite databases, and temporary outputs.
 - `.env.example` — Template listing required environment variables.
 - `linkedin_agent/rss_collector.py` — RSS news fetcher, AI relevance scorer, deduplicator, and URL verifier.
+- `linkedin_agent/storage.py` — SQLite persistence for articles, post history, daily 1-post limit, and error logging.
 - `tests/test_rss_collector.py` — Unit tests for the RSS collector module.
+- `tests/test_storage.py` — Unit tests for the SQLite storage module.
 
 ---
 
