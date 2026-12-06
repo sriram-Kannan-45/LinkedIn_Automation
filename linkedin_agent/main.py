@@ -152,6 +152,12 @@ def run_daily_pipeline(
             generated_image = generate_post_image(
                 generated_post.image_prompt,
                 output_dir=output_dir,
+                poster_headline=generated_post.poster_headline or chosen.article.title,
+                brand_name=generated_post.brand_name,
+                source_name=chosen.article.source,
+                article_url=chosen.article.url,
+                published_at=chosen.article.published_at,
+                topic_tags=generated_post.hashtags,
             )
         except ImageGenerationError as exc:
             db.record_failed_attempt(

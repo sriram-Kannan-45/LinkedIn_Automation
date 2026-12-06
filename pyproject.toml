@@ -5,6 +5,7 @@ requires-python = ">=3.11"
 dependencies = [
     "feedparser>=6.0.14",
     "groq>=1.7.0",
+    "pillow>=13.0.0",
     "python-dotenv>=1.2.4",
     "requests>=2.34.2",
 ]

@@ -1,4 +1,4 @@
-"""Generate and validate LinkedIn poster images via Cloudflare Workers AI (primary) or Gemini."""
+"""Generate and compose bright, content-matched LinkedIn editorial poster images."""
 
 from __future__ import annotations
 
@@ -6,11 +6,14 @@ import base64
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
+from io import BytesIO
 import logging
 import os
 from pathlib import Path
+from urllib.parse import urlparse
 
 from dotenv import load_dotenv
+from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageOps, ImageStat, UnidentifiedImageError
 import requests
 
 logger = logging.getLogger(__name__)
@@ -20,6 +23,89 @@ DEFAULT_GEMINI_IMAGE_MODEL = "gemini-2.5-flash-image"
 DEFAULT_OUTPUT_DIR = Path("output")
 DEFAULT_TIMEOUT_SECONDS = 60
 MIN_IMAGE_BYTES = 1024
+
+POSTER_WIDTH = 1200
+POSTER_HEIGHT = 675
+
+BRAND_LOGO_SOURCES: dict[str, tuple[str, ...]] = {
+    "openai": (
+        "https://www.google.com/s2/favicons?domain=openai.com&sz=256",
+        "https://github.com/openai.png?size=200",
+    ),
+    "anthropic": (
+        "https://www.google.com/s2/favicons?domain=anthropic.com&sz=256",
+        "https://github.com/anthropics.png?size=200",
+    ),
+    "nvidia": (
+        "https://github.com/nvidia.png?size=200",
+        "https://www.google.com/s2/favicons?domain=nvidia.com&sz=256",
+    ),
+    "google deepmind": (
+        "https://www.google.com/s2/favicons?domain=deepmind.google&sz=256",
+        "https://github.com/google-deepmind.png?size=200",
+    ),
+    "deepmind": (
+        "https://www.google.com/s2/favicons?domain=deepmind.google&sz=256",
+        "https://github.com/google-deepmind.png?size=200",
+    ),
+    "google": (
+        "https://www.google.com/s2/favicons?domain=gemini.google.com&sz=256",
+        "https://www.google.com/s2/favicons?domain=blog.google&sz=256",
+    ),
+    "gemini": (
+        "https://www.google.com/s2/favicons?domain=gemini.google.com&sz=256",
+    ),
+    "hugging face": (
+        "https://github.com/huggingface.png?size=200",
+        "https://www.google.com/s2/favicons?domain=huggingface.co&sz=256",
+    ),
+    "huggingface": (
+        "https://github.com/huggingface.png?size=200",
+    ),
+    "microsoft": (
+        "https://github.com/microsoft.png?size=200",
+        "https://www.google.com/s2/favicons?domain=microsoft.com&sz=256",
+    ),
+    "meta": (
+        "https://github.com/meta-llama.png?size=200",
+        "https://www.google.com/s2/favicons?domain=ai.meta.com&sz=256",
+    ),
+    "mistral": (
+        "https://github.com/mistralai.png?size=200",
+        "https://www.google.com/s2/favicons?domain=mistral.ai&sz=256",
+    ),
+    "perplexity": (
+        "https://www.google.com/s2/favicons?domain=perplexity.ai&sz=256",
+    ),
+    "langchain": (
+        "https://github.com/langchain-ai.png?size=200",
+    ),
+    "apple": (
+        "https://www.google.com/s2/favicons?domain=apple.com&sz=256",
+    ),
+    "xai": (
+        "https://www.google.com/s2/favicons?domain=x.ai&sz=256",
+    ),
+    "mit": (
+        "https://www.google.com/s2/favicons?domain=mit.edu&sz=256",
+    ),
+}
+
+BRAND_ACCENT_COLORS: dict[str, tuple[int, int, int]] = {
+    "openai": (16, 163, 127),
+    "anthropic": (217, 119, 87),
+    "nvidia": (118, 185, 0),
+    "google deepmind": (37, 99, 235),
+    "deepmind": (37, 99, 235),
+    "google": (37, 99, 235),
+    "gemini": (37, 99, 235),
+    "hugging face": (217, 119, 6),
+    "huggingface": (217, 119, 6),
+    "microsoft": (0, 120, 212),
+    "meta": (24, 119, 242),
+    "mistral": (234, 88, 12),
+}
+DEFAULT_ACCENT_COLOR = (37, 99, 235)
 
 
 class ImageGenerationError(RuntimeError):
@@ -48,6 +134,304 @@ def detect_image_format(data: bytes) -> tuple[str, str]:
     if data.startswith(b"\xff\xd8\xff"):
         return "jpg", "image/jpeg"
     raise ImageGenerationError("Unsupported or corrupted image format in API response.")
+
+
+def _load_font(size: int, *, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    """Load a clean sans-serif TrueType font across Windows and Linux, with Pillow fallback."""
+    candidates = (
+        [
+            "C:/Windows/Fonts/segoeuib.ttf",
+            "C:/Windows/Fonts/arialbd.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        ]
+        if bold
+        else [
+            "C:/Windows/Fonts/segoeui.ttf",
+            "C:/Windows/Fonts/arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        ]
+    )
+    for font_path in candidates:
+        if Path(font_path).is_file():
+            try:
+                return ImageFont.truetype(font_path, size=size)
+            except OSError:
+                continue
+    return ImageFont.load_default(size=size)
+
+
+def _strip_dark_letterbox_bars(img: Image.Image) -> Image.Image:
+    """Trim accidental black top/bottom bars if Flux added letterboxing."""
+    rgb = img.convert("RGB")
+    w, h = rgb.size
+    if h < 120:
+        return rgb
+
+    top = 0
+    bottom = h
+    strip_step = 8
+    while top + strip_step < h // 4:
+        row_mean = ImageStat.Stat(rgb.crop((0, top, w, top + strip_step)).convert("L")).mean[0]
+        if row_mean < 30:
+            top += strip_step
+        else:
+            break
+
+    while bottom - strip_step > (h * 3) // 4:
+        row_mean = ImageStat.Stat(rgb.crop((0, bottom - strip_step, w, bottom)).convert("L")).mean[0]
+        if row_mean < 30:
+            bottom -= strip_step
+        else:
+            break
+
+    if top > 0 or bottom < h:
+        return rgb.crop((0, top, w, bottom))
+    return rgb
+
+
+def _ensure_bright_illustration(raw_bytes: bytes) -> Image.Image:
+    """Decode illustration bytes, trim dark bars, and lift dark palettes into bright tones."""
+    try:
+        opened = Image.open(BytesIO(raw_bytes))
+        img = _strip_dark_letterbox_bars(opened)
+    except (UnidentifiedImageError, OSError) as exc:
+        raise ImageGenerationError(f"Cannot decode generated image: {exc}") from exc
+
+    luminance = ImageStat.Stat(img.convert("L")).mean[0]
+    if luminance < 140:
+        brightened = ImageEnhance.Brightness(img).enhance(1.35)
+        light_canvas = Image.new("RGB", brightened.size, (245, 248, 252))
+        img = Image.blend(brightened, light_canvas, alpha=0.28)
+    return img
+
+
+def fetch_brand_logo(
+    brand_name: str,
+    *,
+    article_url: str = "",
+    session: requests.Session | None = None,
+    timeout: int = 10,
+) -> Image.Image | None:
+    """Fetch a crisp PNG logo for the featured brand or article domain."""
+    urls_to_try: list[str] = []
+    brand_key = brand_name.strip().lower()
+    if brand_key in BRAND_LOGO_SOURCES:
+        urls_to_try.extend(BRAND_LOGO_SOURCES[brand_key])
+
+    if article_url:
+        host = urlparse(article_url).netloc.lower()
+        if host.startswith("www."):
+            host = host[4:]
+        if host:
+            urls_to_try.append(f"https://www.google.com/s2/favicons?domain={host}&sz=256")
+
+    if not urls_to_try:
+        return None
+
+    http = session or requests
+    for logo_url in dict.fromkeys(urls_to_try):
+        try:
+            resp = http.get(logo_url, timeout=timeout)
+            if resp.status_code != 200 or len(resp.content) < 200:
+                continue
+            logo = Image.open(BytesIO(resp.content)).convert("RGBA")
+            if logo.width < 32 or logo.height < 32:
+                continue
+            return logo
+        except (requests.RequestException, UnidentifiedImageError, OSError):
+            continue
+    return None
+
+
+def _draw_rounded_mask(size: tuple[int, int], radius: int) -> Image.Image:
+    mask = Image.new("L", size, 0)
+    draw = ImageDraw.Draw(mask)
+    draw.rounded_rectangle([(0, 0), (size[0] - 1, size[1] - 1)], radius=radius, fill=255)
+    return mask
+
+
+def _wrap_text(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    max_width: int,
+    max_lines: int = 4,
+) -> list[str]:
+    words = text.split()
+    lines: list[str] = []
+    current: list[str] = []
+    for word in words:
+        trial = " ".join([*current, word])
+        bbox = draw.textbbox((0, 0), trial, font=font)
+        if bbox[2] - bbox[0] <= max_width or not current:
+            current.append(word)
+        else:
+            lines.append(" ".join(current))
+            current = [word]
+            if len(lines) == max_lines:
+                break
+    if current and len(lines) < max_lines:
+        lines.append(" ".join(current))
+
+    if len(lines) == max_lines and len(" ".join(lines).split()) < len(words):
+        last = lines[-1].rstrip(".,;:")
+        while len(last) > 8:
+            bbox = draw.textbbox((0, 0), last + "...", font=font)
+            if bbox[2] - bbox[0] <= max_width:
+                break
+            last = last.rsplit(" ", 1)[0]
+        lines[-1] = last + "..."
+    return lines
+
+
+def compose_linkedin_poster(
+    illustration_bytes: bytes,
+    *,
+    headline: str,
+    brand_name: str = "",
+    source_name: str = "",
+    article_url: str = "",
+    published_at: datetime | None = None,
+    topic_tags: tuple[str, ...] | list[str] = (),
+    session: requests.Session | None = None,
+) -> bytes:
+    """Compose a bright, clean 1200x675 LinkedIn editorial poster with brand logo and illustration."""
+    illustration = _ensure_bright_illustration(illustration_bytes)
+    accent = BRAND_ACCENT_COLORS.get(brand_name.strip().lower(), DEFAULT_ACCENT_COLOR)
+    soft_accent_bg = (
+        min(255, int(accent[0] * 0.10 + 255 * 0.90)),
+        min(255, int(accent[1] * 0.10 + 255 * 0.90)),
+        min(255, int(accent[2] * 0.10 + 255 * 0.90)),
+    )
+
+    canvas = Image.new("RGB", (POSTER_WIDTH, POSTER_HEIGHT), (241, 245, 249))
+    draw = ImageDraw.Draw(canvas)
+
+    card_box = (28, 28, POSTER_WIDTH - 28, POSTER_HEIGHT - 28)
+    draw.rounded_rectangle(
+        card_box,
+        radius=24,
+        fill=(255, 255, 255),
+        outline=(203, 213, 225),
+        width=2,
+    )
+
+    accent_bar_width = POSTER_WIDTH - 104
+    draw.rounded_rectangle(
+        (52, 28, 52 + accent_bar_width, 36),
+        radius=4,
+        fill=accent,
+    )
+
+    panel_x, panel_y, panel_w, panel_h = 720, 62, 420, 551
+    fitted = ImageOps.fit(illustration, (panel_w, panel_h), centering=(0.5, 0.5))
+    mask = _draw_rounded_mask((panel_w, panel_h), radius=20)
+    canvas.paste(fitted, (panel_x, panel_y), mask)
+    draw.rounded_rectangle(
+        (panel_x, panel_y, panel_x + panel_w, panel_y + panel_h),
+        radius=20,
+        outline=(226, 232, 240),
+        width=2,
+    )
+
+    left_x = 68
+    header_y = 70
+    logo_box_size = 76
+    draw.rounded_rectangle(
+        (left_x, header_y, left_x + logo_box_size, header_y + logo_box_size),
+        radius=16,
+        fill=(255, 255, 255),
+        outline=(226, 232, 240),
+        width=2,
+    )
+
+    logo_img = fetch_brand_logo(brand_name, article_url=article_url, session=session)
+    if logo_img is not None:
+        inner_size = 54
+        resized_logo = ImageOps.contain(logo_img, (inner_size, inner_size))
+        logo_bg = Image.new("RGBA", resized_logo.size, (255, 255, 255, 255))
+        logo_bg.alpha_composite(resized_logo)
+        lx = left_x + (logo_box_size - resized_logo.width) // 2
+        ly = header_y + (logo_box_size - resized_logo.height) // 2
+        canvas.paste(logo_bg.convert("RGB"), (lx, ly))
+    else:
+        monogram = (brand_name[:2] if brand_name else "AI").upper()
+        mono_font = _load_font(28, bold=True)
+        bbox = draw.textbbox((0, 0), monogram, font=mono_font)
+        mx = left_x + (logo_box_size - (bbox[2] - bbox[0])) // 2
+        my = header_y + (logo_box_size - (bbox[3] - bbox[1])) // 2 - 4
+        draw.text((mx, my), monogram, font=mono_font, fill=accent)
+
+    pill_text = f"{brand_name.upper()}  •  AI BRIEFING" if brand_name else "AI & TECH BRIEFING"
+    pill_font = _load_font(17, bold=True)
+    pill_bbox = draw.textbbox((0, 0), pill_text, font=pill_font)
+    pill_x = left_x + logo_box_size + 18
+    pill_w = (pill_bbox[2] - pill_bbox[0]) + 30
+    pill_h = 38
+    pill_y = header_y + (logo_box_size - pill_h) // 2
+    draw.rounded_rectangle(
+        (pill_x, pill_y, pill_x + pill_w, pill_y + pill_h),
+        radius=19,
+        fill=soft_accent_bg,
+        outline=accent,
+        width=1,
+    )
+    draw.text(
+        (pill_x + 15, pill_y + 9),
+        pill_text,
+        font=pill_font,
+        fill=accent,
+    )
+
+    clean_headline = " ".join(headline.split()).strip() or "Daily AI & Emerging Tech Briefing"
+    text_max_w = 610
+    headline_font = _load_font(42, bold=True)
+    lines = _wrap_text(draw, clean_headline, headline_font, text_max_w, max_lines=4)
+    if len(lines) >= 4:
+        headline_font = _load_font(36, bold=True)
+        lines = _wrap_text(draw, clean_headline, headline_font, text_max_w, max_lines=4)
+
+    line_y = 196
+    line_gap = 14
+    for line in lines:
+        draw.text((left_x, line_y), line, font=headline_font, fill=(15, 23, 42))
+        bbox = draw.textbbox((0, 0), line, font=headline_font)
+        line_y += (bbox[3] - bbox[1]) + line_gap
+
+    # Clean light topic tags below headline to balance card layout
+    clean_tags = [tag.lstrip("#").strip() for tag in topic_tags if tag.strip()][:3]
+    if clean_tags:
+        tag_font = _load_font(16, bold=True)
+        tag_x = left_x
+        tag_y = min(line_y + 22, 470)
+        for tag_label in clean_tags:
+            t_bbox = draw.textbbox((0, 0), tag_label, font=tag_font)
+            t_w = (t_bbox[2] - t_bbox[0]) + 24
+            if tag_x + t_w > 680:
+                break
+            draw.rounded_rectangle(
+                (tag_x, tag_y, tag_x + t_w, tag_y + 34),
+                radius=17,
+                fill=(241, 245, 249),
+                outline=(203, 213, 225),
+                width=1,
+            )
+            draw.text((tag_x + 12, tag_y + 7), tag_label, font=tag_font, fill=(51, 65, 85))
+            tag_x += t_w + 10
+
+    draw.line([(left_x, 548), (680, 548)], fill=(226, 232, 240), width=2)
+    date_dt = published_at or datetime.now(timezone.utc)
+    date_label = date_dt.strftime("%b %d, %Y")
+    footer_parts = [p for p in (source_name.strip(), date_label) if p]
+    footer_text = "  •  ".join(footer_parts)
+    footer_font = _load_font(20, bold=False)
+    draw.text((left_x, 572), footer_text, font=footer_font, fill=(71, 85, 105))
+
+    out = BytesIO()
+    canvas.save(out, format="JPEG", quality=95)
+    return out.getvalue()
 
 
 def _save_validated_image(
@@ -181,6 +565,13 @@ def generate_post_image(
     prompt: str,
     *,
     output_dir: str | Path = DEFAULT_OUTPUT_DIR,
+    poster_headline: str = "",
+    brand_name: str = "",
+    source_name: str = "",
+    article_url: str = "",
+    published_at: datetime | None = None,
+    topic_tags: tuple[str, ...] | list[str] = (),
+    compose_poster: bool = True,
     cloudflare_account_id: str | None = None,
     cloudflare_api_token: str | None = None,
     gemini_api_key: str | None = None,
@@ -189,7 +580,7 @@ def generate_post_image(
     session: requests.Session | None = None,
     timeout: int = DEFAULT_TIMEOUT_SECONDS,
 ) -> GeneratedImage:
-    """Generate and validate a post image using configured free/paid providers."""
+    """Generate a bright editorial LinkedIn poster with brand logo and content illustration."""
     clean_prompt = " ".join(prompt.split()).strip()
     if len(clean_prompt) < 15:
         raise ImageGenerationError("Image prompt is too short to generate a valid poster.")
@@ -214,6 +605,9 @@ def generate_post_image(
 
     errors: list[str] = []
     dest_dir = Path(output_dir)
+    raw_bytes: bytes | None = None
+    provider = ""
+    model_used = ""
 
     if cf_account and cf_token:
         try:
@@ -225,18 +619,15 @@ def generate_post_image(
                 session=session,
                 timeout=timeout,
             )
-            return _save_validated_image(
-                raw_bytes,
-                prompt=clean_prompt,
-                output_dir=dest_dir,
-                provider="cloudflare",
-                model_used=cloudflare_model,
-            )
+            detect_image_format(raw_bytes)
+            provider = "cloudflare"
+            model_used = cloudflare_model
         except ImageGenerationError as exc:
             logger.warning("Cloudflare image generation failed: %s", exc)
             errors.append(str(exc))
+            raw_bytes = None
 
-    if gem_key:
+    if raw_bytes is None and gem_key:
         try:
             raw_bytes = generate_with_gemini(
                 clean_prompt,
@@ -245,33 +636,60 @@ def generate_post_image(
                 session=session,
                 timeout=timeout,
             )
-            return _save_validated_image(
-                raw_bytes,
-                prompt=clean_prompt,
-                output_dir=dest_dir,
-                provider="gemini",
-                model_used=gemini_model,
-            )
+            detect_image_format(raw_bytes)
+            provider = "gemini"
+            model_used = gemini_model
         except ImageGenerationError as exc:
             logger.warning("Gemini image generation failed: %s", exc)
             errors.append(str(exc))
+            raw_bytes = None
 
-    if not errors:
-        raise ImageGenerationError(
-            "No image provider configured. Set CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN "
-            "or a billing-enabled GEMINI_API_KEY in .env."
+    if raw_bytes is None:
+        if not errors:
+            raise ImageGenerationError(
+                "No image provider configured. Set CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN "
+                "or a billing-enabled GEMINI_API_KEY in .env."
+            )
+        raise ImageGenerationError("All configured image providers failed: " + " | ".join(errors))
+
+    final_bytes = (
+        compose_linkedin_poster(
+            raw_bytes,
+            headline=poster_headline,
+            brand_name=brand_name,
+            source_name=source_name,
+            article_url=article_url,
+            published_at=published_at,
+            topic_tags=topic_tags,
+            session=session,
         )
+        if compose_poster
+        else raw_bytes
+    )
 
-    raise ImageGenerationError("All configured image providers failed: " + " | ".join(errors))
+    return _save_validated_image(
+        final_bytes,
+        prompt=clean_prompt,
+        output_dir=dest_dir,
+        provider=provider,
+        model_used=model_used,
+    )
 
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     sample_prompt = (
-        "Minimalist dark mode isometric tech illustration of glowing AI neural pathways "
-        "connecting modular software blocks, deep navy and cyan palette, no text or faces"
+        "Bright white and soft sky-blue daylight architectural illustration of digital "
+        "cryptography shields and interlocking verification keys floating above clean studio blocks"
     )
-    generated = generate_post_image(sample_prompt)
+    generated = generate_post_image(
+        sample_prompt,
+        poster_headline="OpenAI & Anthropic Address Cryptography Research",
+        brand_name="OpenAI",
+        source_name="OpenAI News",
+        article_url="https://openai.com/index/joint-statement-recent-advances-cryptography",
+        topic_tags=("AI", "Security", "Cryptography"),
+    )
     print(
         f"Generated image: path={generated.file_path}, provider={generated.provider}, "
         f"model={generated.model_used}, mime={generated.mime_type}, bytes={generated.size_bytes}"

@@ -41,6 +41,31 @@ _REFUSAL_PATTERN = re.compile(
 )
 _THINK_BLOCK_PATTERN = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _MARKDOWN_LINK_PATTERN = re.compile(r"\[([^\]]+)\]\((https?://[^)]+)\)")
+_NEGATIVE_DARK_CLAUSE_PATTERN = re.compile(
+    r"(?:,|\b)(?:no|without|avoid(?:ing)?)\s+(?:dark|black|night|neon|shadow[sy]?|borders?|faces?|text)[^,.]*",
+    re.IGNORECASE,
+)
+_DARK_WORD_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bdark[\s-]?mode\b", re.IGNORECASE), "bright daylight"),
+    (re.compile(r"\b(?:dark|midnight|obsidian|noir)\b", re.IGNORECASE), "bright light"),
+    (re.compile(r"\b(?:black|charcoal)\b", re.IGNORECASE), "crisp slate"),
+    (re.compile(r"\b(?:night|moody|shadowy)\b", re.IGNORECASE), "daylight"),
+    (re.compile(r"\b(?:neon|cyberpunk)\b", re.IGNORECASE), "clean pastel"),
+)
+KNOWN_BRANDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("OpenAI", ("openai", "chatgpt", "gpt-")),
+    ("Anthropic", ("anthropic", "claude")),
+    ("NVIDIA", ("nvidia", "cuda", "nim")),
+    ("Google DeepMind", ("deepmind",)),
+    ("Google", ("google", "gemini")),
+    ("Hugging Face", ("hugging face", "huggingface")),
+    ("Microsoft", ("microsoft", "azure", "copilot")),
+    ("Meta", ("meta", "llama")),
+    ("Mistral", ("mistral",)),
+    ("Perplexity", ("perplexity",)),
+    ("LangChain", ("langchain",)),
+    ("Apple", ("apple", "macos")),
+)
 
 
 class PostGenerationError(RuntimeError):
@@ -59,12 +84,16 @@ class GeneratedPost:
     image_prompt: str
     model_used: str
     hashtags: tuple[str, ...]
+    poster_headline: str = ""
+    brand_name: str = ""
 
 
 SYSTEM_PROMPT = """You are a senior AI technology editor writing for a global, US-focused LinkedIn audience of software engineers, AI builders, and technology leaders.
 
 Return a single JSON object with exactly these keys:
 - "post_text": string
+- "poster_headline": short 5 to 10 word headline summarizing the core news for a visual poster card (plain text, no quotes or emojis)
+- "brand_name": primary AI company or organization featured in the news (e.g., "OpenAI", "Anthropic", "NVIDIA", "Google", "DeepMind", "Hugging Face", "Microsoft", "Meta"), or "" if none
 - "image_prompt": string
 - "hashtags": array of 3 to 5 hashtag strings (each starting with #)
 
@@ -80,10 +109,11 @@ Rules for "post_text":
 4. Keep total length between 450 and 1,600 characters (strictly under 2,800 characters).
 
 Rules for "image_prompt":
-1. Describe a clean, modern, high-contrast editorial tech illustration or abstract 3D/isometric visual representing the article's core concept, suitable for a LinkedIn 16:9 or 1:1 graphic.
-2. Specify composition, color palette, lighting, and visual metaphors.
-3. Explicitly avoid readable text overlays, watermarks, screenshots, or real human faces.
-4. Keep it concise (50 to 350 characters)."""
+1. Describe a clean, bright, minimalist corporate editorial tech illustration on a crisp white, ivory, or soft pastel sky-blue studio background with warm daylight lighting.
+2. Directly illustrate the specific technology or subject from the article (for example: browser workflow cards, cryptography key and shield architecture, GPU compute wafer modules, or document retrieval pipelines) — never generic unrelated shapes.
+3. Use ONLY bright, clean, airy color descriptions (white, light gray, sky blue, mint, warm amber accents, daylight).
+4. Never use dark, black, night, neon, moody, border, text, letters, or logo keywords (logos and headline text are added separately by software).
+5. Keep it concise (50 to 320 characters)."""
 
 
 def _build_user_prompt(article: NewsArticle) -> str:
@@ -125,6 +155,40 @@ def _sanitize_plain_text(text: str) -> str:
     return cleaned.strip()
 
 
+def _sanitize_bright_image_prompt(prompt: str) -> str:
+    """Strip dark/negative style triggers and ensure bright daylight editorial framing."""
+    cleaned = _NEGATIVE_DARK_CLAUSE_PATTERN.sub("", prompt)
+    for pattern, replacement in _DARK_WORD_REPLACEMENTS:
+        cleaned = pattern.sub(replacement, cleaned)
+    cleaned = " ".join(cleaned.replace(" ,", ",").split()).strip(" ,.")
+    if not cleaned:
+        return ""
+    lowered = cleaned.lower()
+    if not any(word in lowered for word in ("white", "bright", "daylight", "ivory", "pastel")):
+        cleaned = f"Clean bright white and soft sky-blue daylight editorial illustration of {cleaned}"
+    return cleaned
+
+
+def detect_brand_name(
+    *,
+    preferred_brand: str = "",
+    title: str = "",
+    source: str = "",
+    url: str = "",
+) -> str:
+    """Resolve the primary brand/organization featured in an article."""
+    cleaned_preferred = " ".join(preferred_brand.split()).strip()
+    if cleaned_preferred:
+        return cleaned_preferred[:40]
+
+    haystacks = (title.lower(), source.lower(), url.lower())
+    for haystack in haystacks:
+        for brand, aliases in KNOWN_BRANDS:
+            if any(re.search(rf"(?<!\w){re.escape(alias)}", haystack) for alias in aliases):
+                return brand
+    return ""
+
+
 def validate_generated_post(
     post_text: str,
     image_prompt: str,
@@ -132,6 +196,10 @@ def validate_generated_post(
     *,
     model_used: str,
     raw_hashtags: Sequence[str] = (),
+    poster_headline: str = "",
+    brand_name: str = "",
+    article_title: str = "",
+    article_source: str = "",
 ) -> GeneratedPost:
     """Validate generated post content, source URL integrity, and image prompt."""
     canonical_expected = normalize_url(expected_url)
@@ -164,6 +232,15 @@ def validate_generated_post(
         else:
             clean_post = f"{clean_post}\n\nSource: {canonical_expected}"
 
+    # Ensure "Source:" and any trailing hashtag block start cleanly on their own paragraph.
+    clean_post = re.sub(r"[ \t]+(Source:\s*https?://)", r"\n\n\1", clean_post)
+    clean_post = re.sub(
+        rf"({re.escape(canonical_expected)})[ \t]+(#[A-Za-z])",
+        r"\1\n\n\2",
+        clean_post,
+    )
+    clean_post = re.sub(r"\n{3,}", "\n\n", clean_post).strip()
+
     extracted_tags = tuple(dict.fromkeys(_HASHTAG_PATTERN.findall(clean_post)))
     normalized_raw_tags = tuple(
         dict.fromkeys(
@@ -187,7 +264,13 @@ def validate_generated_post(
             f"Generated post_text exceeds max length ({len(clean_post)} > {MAX_POST_CHARS} chars)."
         )
 
-    clean_image_prompt = " ".join(image_prompt.split()).strip()
+    raw_clean_image_prompt = " ".join(image_prompt.split()).strip()
+    if len(raw_clean_image_prompt) < MIN_IMAGE_PROMPT_CHARS:
+        raise PostValidationError(
+            f"Generated image_prompt is too short ({len(raw_clean_image_prompt)} chars)."
+        )
+
+    clean_image_prompt = _sanitize_bright_image_prompt(raw_clean_image_prompt)
     if len(clean_image_prompt) < MIN_IMAGE_PROMPT_CHARS:
         raise PostValidationError(
             f"Generated image_prompt is too short ({len(clean_image_prompt)} chars)."
@@ -199,16 +282,29 @@ def validate_generated_post(
         raise PostValidationError("Generated image_prompt contains placeholder text.")
 
     hashtags = extracted_tags or normalized_raw_tags
+    clean_headline = _sanitize_plain_text(poster_headline or article_title)
+    clean_headline = " ".join(clean_headline.split()).strip(" \"'")
+    if len(clean_headline) > 95:
+        clean_headline = clean_headline[:92].rsplit(" ", 1)[0].strip() + "..."
+
+    resolved_brand = detect_brand_name(
+        preferred_brand=brand_name,
+        title=article_title,
+        source=article_source,
+        url=canonical_expected,
+    )
 
     return GeneratedPost(
         post_text=clean_post,
         image_prompt=clean_image_prompt,
         model_used=model_used,
         hashtags=hashtags,
+        poster_headline=clean_headline,
+        brand_name=resolved_brand,
     )
 
 
-def _parse_groq_payload(raw_content: str) -> tuple[str, str, list[str]]:
+def _parse_groq_payload(raw_content: str) -> tuple[str, str, list[str], str, str]:
     cleaned = _strip_json_wrappers(raw_content)
     try:
         payload = json.loads(cleaned)
@@ -221,6 +317,8 @@ def _parse_groq_payload(raw_content: str) -> tuple[str, str, list[str]]:
     post_text = payload.get("post_text")
     image_prompt = payload.get("image_prompt")
     hashtags = payload.get("hashtags", [])
+    poster_headline = payload.get("poster_headline", "")
+    brand_name = payload.get("brand_name", "")
 
     if not isinstance(post_text, str) or not isinstance(image_prompt, str):
         raise PostGenerationError(
@@ -228,8 +326,12 @@ def _parse_groq_payload(raw_content: str) -> tuple[str, str, list[str]]:
         )
     if not isinstance(hashtags, list) or not all(isinstance(t, str) for t in hashtags):
         hashtags = []
+    if not isinstance(poster_headline, str):
+        poster_headline = ""
+    if not isinstance(brand_name, str):
+        brand_name = ""
 
-    return post_text, image_prompt, hashtags
+    return post_text, image_prompt, hashtags, poster_headline, brand_name
 
 
 def _create_groq_client(api_key: str | None = None) -> Groq:
@@ -278,13 +380,19 @@ def generate_linkedin_post(
                 ],
             )
             raw_content = completion.choices[0].message.content or ""
-            post_text, image_prompt, hashtags = _parse_groq_payload(raw_content)
+            post_text, image_prompt, hashtags, poster_headline, brand_name = _parse_groq_payload(
+                raw_content
+            )
             return validate_generated_post(
                 post_text,
                 image_prompt,
                 canonical_url,
                 model_used=candidate_model,
                 raw_hashtags=hashtags,
+                poster_headline=poster_headline,
+                brand_name=brand_name,
+                article_title=article.title,
+                article_source=article.source,
             )
         except (GroqError, PostGenerationError, PostValidationError, IndexError, AttributeError) as exc:
             logger.warning("Groq model '%s' failed: %s", candidate_model, exc)

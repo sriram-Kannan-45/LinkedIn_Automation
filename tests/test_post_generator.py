@@ -52,14 +52,21 @@ class PostGeneratorTests(unittest.TestCase):
         )
         result = validate_generated_post(
             raw_post,
-            "Minimalist isometric 3D dark slate and cyan editorial tech illustration of connected neural nodes",
+            "Minimalist isometric 3D dark slate and cyan editorial tech illustration of connected neural nodes, no dark borders",
             "https://example.com/agentic-rag?utm_source=rss",
             model_used="openai/gpt-oss-120b",
+            poster_headline="Enterprise Agentic RAG Moves Into Production",
+            brand_name="",
+            article_title="OpenAI Enterprise Agentic RAG Release",
+            article_source="TechCrunch AI",
         )
         self.assertNotIn("**", result.post_text)
         self.assertNotIn("## ", result.post_text)
         self.assertIn("https://example.com/agentic-rag", result.post_text)
         self.assertEqual(result.hashtags, ("#AI", "#AgenticAI", "#RAG"))
+        self.assertNotIn("dark", result.image_prompt.lower())
+        self.assertEqual(result.brand_name, "OpenAI")
+        self.assertEqual(result.poster_headline, "Enterprise Agentic RAG Moves Into Production")
 
     def test_validate_generated_post_appends_missing_url_and_rejects_foreign_urls(self) -> None:
         body_without_url = (
