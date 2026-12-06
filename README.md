@@ -24,7 +24,7 @@ An automated Python agent that collects daily AI and emerging technology news, g
 - [x] **LinkedIn Developer App & OAuth:** Configured `Share on LinkedIn` and `Sign In with LinkedIn using OpenID Connect` (`openid profile w_member_social`), retrieved member ID (`sub`), and verified text-only publishing (`201 Created` on `POST https://api.linkedin.com/rest/posts`, `LinkedIn-Version: 202610`).
 - [x] **Python + `uv` Setup:** Initialized project (`pyproject.toml`, `uv.lock`) with Python `3.11` and installed core packages (`requests`, `python-dotenv`, `feedparser`, `groq`).
 - [x] **Secret Hygiene:** Added `.gitignore` and `.env.example` template.
-- [ ] **RSS News Collection:** Fetch, filter, and deduplicate AI/tech articles.
+- [x] **RSS News Collection:** Fetch, filter, and deduplicate AI/tech articles.
 - [ ] **Groq Integration:** Generate concise, professional LinkedIn posts with verified source links.
 - [ ] **Gemini Image Generation:** Generate a relevant image/poster per post.
 - [ ] **SQLite Integration:** Persist fetched articles and published post history.
@@ -39,6 +39,8 @@ An automated Python agent that collects daily AI and emerging technology news, g
 - `uv.lock` — Locked dependency versions for reproducible local and CI installs.
 - `.gitignore` — Excludes `.env`, `.venv/`, caches, local SQLite databases, and temporary outputs.
 - `.env.example` — Template listing required environment variables.
+- `linkedin_agent/rss_collector.py` — RSS news fetcher, AI relevance scorer, deduplicator, and URL verifier.
+- `tests/test_rss_collector.py` — Unit tests for the RSS collector module.
 
 ---
 
