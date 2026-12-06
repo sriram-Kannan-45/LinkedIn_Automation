@@ -122,6 +122,21 @@ def run_daily_pipeline(
         chosen = _pick_verified_candidate(
             db, seen_titles=seen_titles, max_age_hours=max_age_hours
         )
+        if chosen is None and max_age_hours < 168:
+            logger.info(
+                "No unpublished verified articles in last %dh; widening lookup to 168h (7 days).",
+                max_age_hours,
+            )
+            older_articles = collect_news(
+                max_age_hours=168,
+                seen_urls=seen_urls,
+                seen_titles=seen_titles,
+            )
+            db.save_articles(older_articles)
+            chosen = _pick_verified_candidate(
+                db, seen_titles=seen_titles, max_age_hours=168
+            )
+
         if chosen is None:
             raise PipelineExecutionError(
                 "No verified, unpublished AI news articles available for today."

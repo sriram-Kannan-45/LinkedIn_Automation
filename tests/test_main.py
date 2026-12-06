@@ -178,6 +178,42 @@ class DailyPipelineTests(unittest.TestCase):
                 self.assertEqual(recent[0].status, "failed")
                 self.assertIn("HTTP 500", recent[0].error_message or "")
 
+    @patch("linkedin_agent.main.publish_image_post")
+    @patch("linkedin_agent.main.verify_linkedin_credentials", return_value="sub123")
+    @patch("linkedin_agent.main.generate_post_image")
+    @patch("linkedin_agent.main.generate_linkedin_post")
+    @patch("linkedin_agent.main.verify_article_url", return_value=True)
+    @patch("linkedin_agent.main.collect_news")
+    def test_falls_back_to_7_day_window_when_72h_has_no_articles(
+        self,
+        mock_collect: object,
+        _mock_url: object,
+        mock_gen_post: object,
+        mock_gen_img: object,
+        _mock_li_check: object,
+        mock_publish: object,
+    ) -> None:
+        mock_collect.side_effect = [[], [_article()]]  # type: ignore[attr-defined]
+        mock_gen_post.return_value = _post()  # type: ignore[attr-defined]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            img_file = Path(tmpdir) / "poster.jpg"
+            img_file.write_bytes(b"\xff\xd8\xff\xe0" + b"0" * 2048)
+            mock_gen_img.return_value = GeneratedImage(  # type: ignore[attr-defined]
+                file_path=img_file,
+                mime_type="image/jpeg",
+                provider="cloudflare",
+                model_used="@cf/black-forest-labs/flux-1-schnell",
+                size_bytes=2052,
+            )
+
+            db_path = Path(tmpdir) / "agent.db"
+            outcome = run_daily_pipeline(db_path=db_path, output_dir=tmpdir, dry_run=True)
+
+        self.assertEqual(outcome.status, "dry_run")
+        self.assertEqual(mock_collect.call_count, 2)  # type: ignore[attr-defined]
+        mock_publish.assert_not_called()  # type: ignore[attr-defined]
+
 
 if __name__ == "__main__":
     unittest.main()
