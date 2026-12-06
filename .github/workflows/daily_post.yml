@@ -2,8 +2,8 @@ name: Daily LinkedIn AI Post
 
 on:
   schedule:
-    # Runs daily at 13:30 UTC (08:30 EST / 09:30 EDT / 19:00 IST)
-    - cron: "30 13 * * *"
+    # Runs daily at 08:20 UTC (13:50 IST / 1:50 PM IST)
+    - cron: "20 8 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
