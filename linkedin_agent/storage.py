@@ -13,10 +13,12 @@ from linkedin_agent.rss_collector import NewsArticle, normalize_url
 
 DEFAULT_DB_PATH = Path("data/agent.db")
 DEFAULT_MAX_AGE_HOURS = 72
+# India Standard Time (UTC+05:30) so 3:00 AM IST runs align with the Indian calendar day.
+POST_TIMEZONE = timezone(timedelta(hours=5, minutes=30))
 
 
 class DailyPostLimitError(RuntimeError):
-    """Raised when attempting to publish more than one post on the same UTC date."""
+    """Raised when attempting to publish more than one post on the same IST date."""
 
 
 @dataclass(frozen=True)
@@ -246,8 +248,8 @@ class AgentStorage:
         return None
 
     def has_posted_today(self, target_date: date | None = None) -> bool:
-        """Return True if a post has already been published on target_date (default UTC today)."""
-        check_date = (target_date or datetime.now(timezone.utc).date()).isoformat()
+        """Return True if a post has already been published on target_date (default IST today)."""
+        check_date = (target_date or datetime.now(POST_TIMEZONE).date()).isoformat()
         row = self._conn.execute(
             """
             SELECT 1 FROM posts
@@ -278,7 +280,9 @@ class AgentStorage:
     ) -> int:
         """Create a pending post record after verifying today's daily limit is unused."""
         now_dt = created_at or datetime.now(timezone.utc)
-        if self.has_posted_today(now_dt.astimezone(timezone.utc).date()):
+        if now_dt.tzinfo is None:
+            now_dt = now_dt.replace(tzinfo=timezone.utc)
+        if self.has_posted_today(now_dt.astimezone(POST_TIMEZONE).date()):
             raise DailyPostLimitError(
                 "A post has already been published today; daily limit is 1 post per day."
             )
@@ -316,8 +320,11 @@ class AgentStorage:
         if not urn:
             raise ValueError("linkedin_post_urn cannot be empty.")
 
-        pub_dt = (published_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
-        pub_date = pub_dt.date().isoformat()
+        pub_dt = published_at or datetime.now(timezone.utc)
+        if pub_dt.tzinfo is None:
+            pub_dt = pub_dt.replace(tzinfo=timezone.utc)
+        pub_dt_utc = pub_dt.astimezone(timezone.utc)
+        pub_date = pub_dt.astimezone(POST_TIMEZONE).date().isoformat()
         try:
             with self._conn:
                 cursor = self._conn.execute(
@@ -330,7 +337,7 @@ class AgentStorage:
                         published_date = ?
                     WHERE id = ?
                     """,
-                    (urn, pub_dt.isoformat(), pub_date, post_id),
+                    (urn, pub_dt_utc.isoformat(), pub_date, post_id),
                 )
         except sqlite3.IntegrityError as exc:
             raise DailyPostLimitError(

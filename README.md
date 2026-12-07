@@ -15,7 +15,7 @@ An automated Python agent that collects daily AI and emerging technology news, g
 | Image Generation | Cloudflare Workers AI (`@cf/black-forest-labs/flux-1-schnell`, primary) + Gemini Image API (optional) |
 | Storage & Deduplication | SQLite (`data/agent.db`) |
 | Publishing | Official LinkedIn REST API (`LinkedIn-Version: 202610`) |
-| Automation | GitHub Actions (`15:30 UTC` / `9:00 PM IST` daily + `17:30 UTC` backup) |
+| Automation | GitHub Actions (`21:30 UTC` / `3:00 AM IST` daily + `23:30 UTC` backup) |
 
 ---
 
@@ -41,7 +41,7 @@ An automated Python agent that collects daily AI and emerging technology news, g
 - `linkedin_agent/image_generator.py` — Cloudflare Flux Schnell / Gemini image generator with magic-byte format validation.
 - `linkedin_agent/linkedin_publisher.py` — LinkedIn REST 3-step image upload & post publisher (`LinkedIn-Version: 202610`).
 - `linkedin_agent/main.py` — Daily orchestrator (`--dry-run` and live publish modes).
-- `.github/workflows/daily_post.yml` — Automated daily GitHub Actions workflow (`15:30 UTC` / `9:00 PM IST` primary, `17:30 UTC` backup) with SQLite commit-back.
+- `.github/workflows/daily_post.yml` — Automated daily GitHub Actions workflow (`21:30 UTC` / `3:00 AM IST` primary, `23:30 UTC` backup) with SQLite commit-back.
 - `tests/` — Unit tests covering all modules (`uv run python -m unittest discover -s tests -v`).
 
 ---

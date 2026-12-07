@@ -63,7 +63,7 @@ class PostGeneratorTests(unittest.TestCase):
         self.assertNotIn("**", result.post_text)
         self.assertNotIn("## ", result.post_text)
         self.assertIn("https://example.com/agentic-rag", result.post_text)
-        self.assertEqual(result.hashtags, ("#AI", "#AgenticAI", "#RAG"))
+        self.assertEqual(result.hashtags, ("#OpenAI", "#AI", "#AgenticAI", "#RAG"))
         self.assertNotIn("dark", result.image_prompt.lower())
         self.assertEqual(result.brand_name, "OpenAI")
         self.assertEqual(result.poster_headline, "Enterprise Agentic RAG Moves Into Production")
@@ -92,6 +92,29 @@ class PostGeneratorTests(unittest.TestCase):
                 "https://example.com/agentic-rag",
                 model_used="openai/gpt-oss-120b",
             )
+
+    def test_validate_generated_post_filters_filler_hashtags_and_normalizes_footer_spacing(self) -> None:
+        tight_post = (
+            "NVIDIA introduced new Tensor FLOP utilization metrics for large-scale GPU training.\n\n"
+            "Engineers can benchmark model and hardware efficiency consistently across clusters.\n"
+            "Source: https://developer.nvidia.com/blog/gpu-metrics\n"
+            "#Productivity #TechInnovation #GPU"
+        )
+        result = validate_generated_post(
+            tight_post,
+            "Bright white editorial illustration of a modern GPU silicon module",
+            "https://developer.nvidia.com/blog/gpu-metrics",
+            model_used="openai/gpt-oss-120b",
+            article_title="Measure GPU Efficiency with NVIDIA",
+            article_source="NVIDIA Developer Blog",
+            matched_keywords=("nvidia", "gpu", "llm"),
+        )
+        self.assertNotIn("#Productivity", result.post_text)
+        self.assertNotIn("#TechInnovation", result.post_text)
+        self.assertIn("#NVIDIA", result.hashtags)
+        self.assertIn("#GPU", result.hashtags)
+        self.assertIn("#LLM", result.hashtags)
+        self.assertIn("\n\nSource: https://developer.nvidia.com/blog/gpu-metrics\n\n#", result.post_text)
 
     def test_validate_generated_post_rejects_placeholders_refusals_and_bad_lengths(self) -> None:
         valid_img = "Modern editorial illustration of AI systems in deep navy and amber lighting"

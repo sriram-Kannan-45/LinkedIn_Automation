@@ -2,11 +2,11 @@ name: Daily LinkedIn AI Post
 
 on:
   schedule:
-    # Primary: 15:30 UTC (9:00 PM IST / 10:30 AM EST / 7:30 AM PST)
-    - cron: "30 15 * * *"
-    # Backup: 17:30 UTC (11:00 PM IST) in case GitHub delays/drops the primary cron;
-    # SQLite has_posted_today() skips automatically when primary already published.
-    - cron: "30 17 * * *"
+    # Primary: 21:30 UTC (3:00 AM IST every morning / 4:30 PM EST / 1:30 PM PST)
+    - cron: "30 21 * * *"
+    # Backup: 23:30 UTC (5:00 AM IST) in case GitHub drops the primary cron slot;
+    # SQLite has_posted_today() skips automatically when 3:00 AM IST already posted.
+    - cron: "30 23 * * *"
   workflow_dispatch:
     inputs:
       dry_run:

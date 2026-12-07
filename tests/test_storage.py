@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 from linkedin_agent.rss_collector import NewsArticle
-from linkedin_agent.storage import AgentStorage, DailyPostLimitError
+from linkedin_agent.storage import POST_TIMEZONE, AgentStorage, DailyPostLimitError
 
 
 def _make_article(
@@ -154,6 +154,31 @@ class AgentStorageTests(unittest.TestCase):
                 self.assertEqual(len(recent), 1)
                 self.assertEqual(recent[0].linkedin_post_urn, "urn:li:share:999")
                 self.assertEqual(stats["published_posts"], 1)
+
+    def test_ist_3am_counts_as_new_day_even_after_previous_evening_post(self) -> None:
+        # 2026-12-07 20:52 IST (15:22 UTC) and 2026-12-08 03:00 IST (2026-12-07 21:30 UTC)
+        dec7_evening_utc = datetime(2026, 12, 7, 15, 22, tzinfo=timezone.utc)
+        dec8_3am_ist_as_utc = datetime(2026, 12, 7, 21, 30, tzinfo=timezone.utc)
+
+        a1 = _make_article("https://example.com/dec7", "Dec 7 Story", published_at=dec7_evening_utc)
+        a2 = _make_article("https://example.com/dec8", "Dec 8 Story", published_at=dec8_3am_ist_as_utc)
+
+        with AgentStorage(":memory:") as db:
+            db.save_articles([a1, a2])
+            id1 = db.get_article_id_by_url(a1.url)
+            id2 = db.get_article_id_by_url(a2.url)
+            assert id1 is not None and id2 is not None
+
+            p1 = db.create_pending_post(id1, "Dec 7 evening", created_at=dec7_evening_utc)
+            db.mark_post_published(p1, "urn:li:share:701", published_at=dec7_evening_utc)
+
+            self.assertTrue(db.has_posted_today(dec7_evening_utc.astimezone(POST_TIMEZONE).date()))
+            self.assertFalse(
+                db.has_posted_today(dec8_3am_ist_as_utc.astimezone(POST_TIMEZONE).date())
+            )
+            p2 = db.create_pending_post(id2, "Dec 8 3AM IST", created_at=dec8_3am_ist_as_utc)
+            db.mark_post_published(p2, "urn:li:share:702", published_at=dec8_3am_ist_as_utc)
+            self.assertEqual(db.get_stats()["published_posts"], 2)
 
 
 if __name__ == "__main__":

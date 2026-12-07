@@ -26,6 +26,7 @@ MIN_IMAGE_BYTES = 1024
 
 POSTER_WIDTH = 1200
 POSTER_HEIGHT = 675
+DEFAULT_AUTHOR_CTA = "Follow Sriram K for more AI news"
 
 BRAND_LOGO_SOURCES: dict[str, tuple[str, ...]] = {
     "openai": (
@@ -295,6 +296,7 @@ def compose_linkedin_poster(
     article_url: str = "",
     published_at: datetime | None = None,
     topic_tags: tuple[str, ...] | list[str] = (),
+    author_cta: str = DEFAULT_AUTHOR_CTA,
     session: requests.Session | None = None,
 ) -> bytes:
     """Compose a bright, clean 1200x675 LinkedIn editorial poster with brand logo and illustration."""
@@ -400,12 +402,16 @@ def compose_linkedin_poster(
         bbox = draw.textbbox((0, 0), line, font=headline_font)
         line_y += (bbox[3] - bbox[1]) + line_gap
 
-    # Clean light topic tags below headline to balance card layout
-    clean_tags = [tag.lstrip("#").strip() for tag in topic_tags if tag.strip()][:3]
+    # Clean light #hashtag topic chips below headline to balance card layout
+    clean_tags = [
+        tag if tag.startswith("#") else f"#{tag}"
+        for raw in topic_tags
+        if (tag := raw.strip())
+    ][:3]
     if clean_tags:
         tag_font = _load_font(16, bold=True)
         tag_x = left_x
-        tag_y = min(line_y + 22, 470)
+        tag_y = min(line_y + 18, 435)
         for tag_label in clean_tags:
             t_bbox = draw.textbbox((0, 0), tag_label, font=tag_font)
             t_w = (t_bbox[2] - t_bbox[0]) + 24
@@ -421,13 +427,36 @@ def compose_linkedin_poster(
             draw.text((tag_x + 12, tag_y + 7), tag_label, font=tag_font, fill=(51, 65, 85))
             tag_x += t_w + 10
 
-    draw.line([(left_x, 548), (680, 548)], fill=(226, 232, 240), width=2)
+    draw.line([(left_x, 492), (680, 492)], fill=(226, 232, 240), width=2)
     date_dt = published_at or datetime.now(timezone.utc)
     date_label = date_dt.strftime("%b %d, %Y")
     footer_parts = [p for p in (source_name.strip(), date_label) if p]
     footer_text = "  •  ".join(footer_parts)
-    footer_font = _load_font(20, bold=False)
-    draw.text((left_x, 572), footer_text, font=footer_font, fill=(71, 85, 105))
+    footer_font = _load_font(18, bold=False)
+    draw.text((left_x, 510), footer_text, font=footer_font, fill=(100, 116, 139))
+
+    clean_cta = " ".join(author_cta.split()).strip()
+    if clean_cta:
+        cta_font = _load_font(18, bold=True)
+        cta_bbox = draw.textbbox((0, 0), clean_cta, font=cta_font)
+        cta_y = 556
+        cta_h = 46
+        cta_w = min(612, (cta_bbox[2] - cta_bbox[0]) + 54)
+        draw.rounded_rectangle(
+            (left_x, cta_y, left_x + cta_w, cta_y + cta_h),
+            radius=14,
+            fill=soft_accent_bg,
+            outline=accent,
+            width=1,
+        )
+        dot_r = 5
+        dot_cx = left_x + 20
+        dot_cy = cta_y + cta_h // 2
+        draw.ellipse(
+            (dot_cx - dot_r, dot_cy - dot_r, dot_cx + dot_r, dot_cy + dot_r),
+            fill=accent,
+        )
+        draw.text((left_x + 34, cta_y + 12), clean_cta, font=cta_font, fill=(15, 23, 42))
 
     out = BytesIO()
     canvas.save(out, format="JPEG", quality=95)
@@ -571,6 +600,7 @@ def generate_post_image(
     article_url: str = "",
     published_at: datetime | None = None,
     topic_tags: tuple[str, ...] | list[str] = (),
+    author_cta: str = DEFAULT_AUTHOR_CTA,
     compose_poster: bool = True,
     cloudflare_account_id: str | None = None,
     cloudflare_api_token: str | None = None,
@@ -661,6 +691,7 @@ def generate_post_image(
             article_url=article_url,
             published_at=published_at,
             topic_tags=topic_tags,
+            author_cta=author_cta,
             session=session,
         )
         if compose_poster

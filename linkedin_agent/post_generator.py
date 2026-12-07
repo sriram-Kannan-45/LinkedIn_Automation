@@ -66,6 +66,61 @@ KNOWN_BRANDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("LangChain", ("langchain",)),
     ("Apple", ("apple", "macos")),
 )
+GENERIC_FILLER_HASHTAGS = frozenset(
+    {
+        "#business",
+        "#future",
+        "#innovation",
+        "#inspiration",
+        "#motivation",
+        "#productivity",
+        "#success",
+        "#tech",
+        "#technology",
+        "#techinnovation",
+        "#technews",
+    }
+)
+KEYWORD_TO_HASHTAG: dict[str, str] = {
+    "agentic ai": "#AgenticAI",
+    "ai agent": "#AIAgents",
+    "ai agents": "#AIAgents",
+    "ai automation": "#AIAutomation",
+    "retrieval-augmented": "#RAG",
+    "rag": "#RAG",
+    "model context protocol": "#MCP",
+    "mcp": "#MCP",
+    "large language model": "#LLM",
+    "large language models": "#LLM",
+    "llm": "#LLM",
+    "llms": "#LLM",
+    "foundation model": "#FoundationModels",
+    "reasoning model": "#ReasoningModels",
+    "open weights": "#OpenWeights",
+    "fine-tuning": "#FineTuning",
+    "generative ai": "#GenerativeAI",
+    "multimodal": "#MultimodalAI",
+    "inference": "#AIInference",
+    "openai": "#OpenAI",
+    "anthropic": "#Anthropic",
+    "claude": "#Claude",
+    "gemini": "#Gemini",
+    "deepmind": "#DeepMind",
+    "hugging face": "#HuggingFace",
+    "nvidia": "#NVIDIA",
+    "gpt": "#GPT",
+    "llama": "#Llama",
+    "mistral": "#Mistral",
+    "machine learning": "#MachineLearning",
+    "deep learning": "#DeepLearning",
+    "neural network": "#NeuralNetworks",
+    "artificial intelligence": "#ArtificialIntelligence",
+    "automation": "#Automation",
+    "robotics": "#Robotics",
+    "transformer": "#Transformers",
+    "gpu": "#GPU",
+    "ai": "#AI",
+}
 
 
 class PostGenerationError(RuntimeError):
@@ -104,8 +159,8 @@ Rules for "post_text":
    - Opening hook (1-2 crisp sentences explaining why this matters now).
    - 2-3 concrete takeaways grounded strictly in the provided title and summary.
    - A thoughtful closing question to invite engineering/industry discussion.
-   - Source line using the EXACT provided article URL: Source: <URL>
-   - 3 to 5 relevant hashtags at the bottom (e.g., #AI #ArtificialIntelligence #AgenticAI #LLM).
+   - Blank line, then source line using the EXACT provided article URL: Source: <URL>
+   - Blank line at the very bottom, then 4 to 5 strictly article-related hashtags (e.g., #AI #NVIDIA #GPU #LLM or #OpenAI #AgenticAI #RAG). Never use generic filler tags like #Productivity, #Innovation, #Motivation, or #TechNews.
 4. Keep total length between 450 and 1,600 characters (strictly under 2,800 characters).
 
 Rules for "image_prompt":
@@ -189,6 +244,45 @@ def detect_brand_name(
     return ""
 
 
+def _normalize_hashtag(raw_tag: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_]", "", raw_tag.strip().lstrip("#"))
+    return f"#{cleaned}" if cleaned else ""
+
+
+def _resolve_related_hashtags(
+    inline_tags: Sequence[str],
+    raw_tags: Sequence[str],
+    *,
+    brand_name: str,
+    matched_keywords: Sequence[str],
+) -> tuple[str, ...]:
+    """Keep article-relevant hashtags, filter generic filler, and supplement from topics."""
+    ordered: list[str] = []
+    seen_lower: set[str] = set()
+
+    def _add(tag: str) -> None:
+        norm = _normalize_hashtag(tag)
+        if not norm or len(norm) < 3:
+            return
+        low = norm.lower()
+        if low in GENERIC_FILLER_HASHTAGS or low in seen_lower:
+            return
+        seen_lower.add(low)
+        ordered.append(norm)
+
+    if brand_name:
+        _add(brand_name.replace(" ", ""))
+    for kw in matched_keywords:
+        mapped = KEYWORD_TO_HASHTAG.get(kw.lower())
+        if mapped:
+            _add(mapped)
+    for tag in (*inline_tags, *raw_tags):
+        _add(tag)
+    if not any(t.lower() in {"#ai", "#artificialintelligence"} for t in ordered):
+        _add("#AI")
+    return tuple(ordered[:5])
+
+
 def validate_generated_post(
     post_text: str,
     image_prompt: str,
@@ -200,6 +294,7 @@ def validate_generated_post(
     brand_name: str = "",
     article_title: str = "",
     article_source: str = "",
+    matched_keywords: Sequence[str] = (),
 ) -> GeneratedPost:
     """Validate generated post content, source URL integrity, and image prompt."""
     canonical_expected = normalize_url(expected_url)
@@ -233,27 +328,41 @@ def validate_generated_post(
             clean_post = f"{clean_post}\n\nSource: {canonical_expected}"
 
     # Ensure "Source:" and any trailing hashtag block start cleanly on their own paragraph.
-    clean_post = re.sub(r"[ \t]+(Source:\s*https?://)", r"\n\n\1", clean_post)
+    clean_post = re.sub(r"[ \t]*\n?[ \t]*(Source:\s*https?://)", r"\n\n\1", clean_post)
     clean_post = re.sub(
-        rf"({re.escape(canonical_expected)})[ \t]+(#[A-Za-z])",
+        rf"({re.escape(canonical_expected)})[ \t]*\n?[ \t]*(#[A-Za-z])",
         r"\1\n\n\2",
         clean_post,
     )
-    clean_post = re.sub(r"\n{3,}", "\n\n", clean_post).strip()
+
+    resolved_brand = detect_brand_name(
+        preferred_brand=brand_name,
+        title=article_title,
+        source=article_source,
+        url=canonical_expected,
+    )
 
     extracted_tags = tuple(dict.fromkeys(_HASHTAG_PATTERN.findall(clean_post)))
-    normalized_raw_tags = tuple(
-        dict.fromkeys(
-            tag if tag.startswith("#") else f"#{tag}"
-            for raw in raw_hashtags
-            if (tag := raw.strip().replace(" ", ""))
-        )
+    hashtags = _resolve_related_hashtags(
+        extracted_tags,
+        raw_hashtags,
+        brand_name=resolved_brand,
+        matched_keywords=matched_keywords,
     )
-    if not extracted_tags and normalized_raw_tags:
-        hashtag_line = " ".join(normalized_raw_tags[:5])
+
+    # Replace any trailing hashtag-only footer line with the clean verified related tags.
+    lines = clean_post.splitlines()
+    while lines and (
+        not lines[-1].strip()
+        or all(_HASHTAG_PATTERN.fullmatch(tok) for tok in lines[-1].split())
+    ):
+        lines.pop()
+    clean_post = "\n".join(lines).strip()
+    if hashtags:
+        hashtag_line = " ".join(hashtags)
         if len(clean_post) + 2 + len(hashtag_line) <= MAX_POST_CHARS:
             clean_post = f"{clean_post}\n\n{hashtag_line}"
-            extracted_tags = tuple(dict.fromkeys(_HASHTAG_PATTERN.findall(clean_post)))
+    clean_post = re.sub(r"\n{3,}", "\n\n", clean_post).strip()
 
     if len(clean_post) < MIN_POST_CHARS:
         raise PostValidationError(
@@ -281,18 +390,10 @@ def validate_generated_post(
     if _PLACEHOLDER_PATTERN.search(clean_image_prompt):
         raise PostValidationError("Generated image_prompt contains placeholder text.")
 
-    hashtags = extracted_tags or normalized_raw_tags
     clean_headline = _sanitize_plain_text(poster_headline or article_title)
     clean_headline = " ".join(clean_headline.split()).strip(" \"'")
     if len(clean_headline) > 95:
         clean_headline = clean_headline[:92].rsplit(" ", 1)[0].strip() + "..."
-
-    resolved_brand = detect_brand_name(
-        preferred_brand=brand_name,
-        title=article_title,
-        source=article_source,
-        url=canonical_expected,
-    )
 
     return GeneratedPost(
         post_text=clean_post,
@@ -393,6 +494,7 @@ def generate_linkedin_post(
                 brand_name=brand_name,
                 article_title=article.title,
                 article_source=article.source,
+                matched_keywords=article.matched_keywords,
             )
         except (GroqError, PostGenerationError, PostValidationError, IndexError, AttributeError) as exc:
             logger.warning("Groq model '%s' failed: %s", candidate_model, exc)
