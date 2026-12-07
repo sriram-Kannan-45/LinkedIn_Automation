@@ -214,6 +214,60 @@ class DailyPipelineTests(unittest.TestCase):
         self.assertEqual(mock_collect.call_count, 2)  # type: ignore[attr-defined]
         mock_publish.assert_not_called()  # type: ignore[attr-defined]
 
+    @patch("linkedin_agent.main.publish_image_post")
+    @patch("linkedin_agent.main.verify_linkedin_credentials", return_value="sub123")
+    @patch("linkedin_agent.main.generate_post_image")
+    @patch("linkedin_agent.main.generate_linkedin_post")
+    @patch("linkedin_agent.main.verify_article_url", return_value=True)
+    @patch("linkedin_agent.main.collect_news")
+    def test_force_live_publishes_extra_test_post_without_blocking_daily_slot(
+        self,
+        mock_collect: object,
+        _mock_url: object,
+        mock_gen_post: object,
+        mock_gen_img: object,
+        _mock_li_check: object,
+        mock_publish: object,
+    ) -> None:
+        first_art = _article("https://example.com/first", "First Today Story")
+        second_art = _article("https://example.com/second", "Manual Test Story")
+        mock_collect.return_value = [second_art]  # type: ignore[attr-defined]
+        mock_gen_post.return_value = _post(second_art.url)  # type: ignore[attr-defined]
+        mock_publish.return_value = PublishedPostResult(  # type: ignore[attr-defined]
+            post_urn="urn:li:share:manual-test",
+            image_urn="urn:li:image:manual-img",
+            status_code=201,
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            img_file = Path(tmpdir) / "poster.jpg"
+            img_file.write_bytes(b"\xff\xd8\xff\xe0" + b"0" * 2048)
+            mock_gen_img.return_value = GeneratedImage(  # type: ignore[attr-defined]
+                file_path=img_file,
+                mime_type="image/jpeg",
+                provider="cloudflare",
+                model_used="@cf/black-forest-labs/flux-1-schnell",
+                size_bytes=2052,
+            )
+
+            db_path = Path(tmpdir) / "agent.db"
+            with AgentStorage(db_path) as db:
+                db.save_articles([first_art])
+                art1_id = db.get_article_id_by_url(first_art.url)
+                assert art1_id is not None
+                p1 = db.create_pending_post(art1_id, "Normal daily post")
+                db.mark_post_published(p1, "urn:li:share:daily-1")
+
+            outcome = run_daily_pipeline(
+                db_path=db_path, output_dir=tmpdir, force_live=True
+            )
+            self.assertEqual(outcome.status, "published")
+            with AgentStorage(db_path) as db:
+                urls, _ = db.get_published_history()
+                self.assertIn(second_art.url, urls)
+                recent = db.get_recent_posts(limit=1)
+                self.assertEqual(recent[0].status, "test_published")
+
 
 if __name__ == "__main__":
     unittest.main()

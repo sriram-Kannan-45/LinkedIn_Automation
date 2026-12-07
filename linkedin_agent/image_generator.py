@@ -202,9 +202,9 @@ def _ensure_bright_illustration(raw_bytes: bytes) -> Image.Image:
 
     luminance = ImageStat.Stat(img.convert("L")).mean[0]
     if luminance < 140:
-        brightened = ImageEnhance.Brightness(img).enhance(1.35)
-        light_canvas = Image.new("RGB", brightened.size, (245, 248, 252))
-        img = Image.blend(brightened, light_canvas, alpha=0.28)
+        brightened = ImageEnhance.Brightness(img).enhance(1.45)
+        light_canvas = Image.new("RGB", brightened.size, (248, 250, 252))
+        img = Image.blend(brightened, light_canvas, alpha=0.42)
     return img
 
 
@@ -291,6 +291,7 @@ def compose_linkedin_poster(
     illustration_bytes: bytes,
     *,
     headline: str,
+    subtitle: str = "",
     brand_name: str = "",
     source_name: str = "",
     article_url: str = "",
@@ -299,7 +300,7 @@ def compose_linkedin_poster(
     author_cta: str = DEFAULT_AUTHOR_CTA,
     session: requests.Session | None = None,
 ) -> bytes:
-    """Compose a bright, clean 1200x675 LinkedIn editorial poster with brand logo and illustration."""
+    """Compose a bright, executive 1200x675 LinkedIn editorial poster."""
     illustration = _ensure_bright_illustration(illustration_bytes)
     accent = BRAND_ACCENT_COLORS.get(brand_name.strip().lower(), DEFAULT_ACCENT_COLOR)
     soft_accent_bg = (
@@ -311,7 +312,7 @@ def compose_linkedin_poster(
     canvas = Image.new("RGB", (POSTER_WIDTH, POSTER_HEIGHT), (241, 245, 249))
     draw = ImageDraw.Draw(canvas)
 
-    card_box = (28, 28, POSTER_WIDTH - 28, POSTER_HEIGHT - 28)
+    card_box = (24, 24, POSTER_WIDTH - 24, POSTER_HEIGHT - 24)
     draw.rounded_rectangle(
         card_box,
         radius=24,
@@ -320,27 +321,38 @@ def compose_linkedin_poster(
         width=2,
     )
 
-    accent_bar_width = POSTER_WIDTH - 104
+    # Subtle architectural dot matrix on left editorial area for visual depth
+    for gx in range(52, 660, 28):
+        for gy in range(58, POSTER_HEIGHT - 44, 28):
+            draw.ellipse((gx, gy, gx + 2, gy + 2), fill=(232, 238, 246))
+
+    accent_bar_width = POSTER_WIDTH - 96
     draw.rounded_rectangle(
-        (52, 28, 52 + accent_bar_width, 36),
+        (48, 24, 48 + accent_bar_width, 32),
         radius=4,
         fill=accent,
     )
 
-    panel_x, panel_y, panel_w, panel_h = 720, 62, 420, 551
+    # Soft shadow + larger showcase visual panel on the right
+    panel_x, panel_y, panel_w, panel_h = 682, 52, 468, 571
+    draw.rounded_rectangle(
+        (panel_x + 4, panel_y + 6, panel_x + panel_w + 4, panel_y + panel_h + 6),
+        radius=22,
+        fill=(226, 232, 240),
+    )
     fitted = ImageOps.fit(illustration, (panel_w, panel_h), centering=(0.5, 0.5))
     mask = _draw_rounded_mask((panel_w, panel_h), radius=20)
     canvas.paste(fitted, (panel_x, panel_y), mask)
     draw.rounded_rectangle(
         (panel_x, panel_y, panel_x + panel_w, panel_y + panel_h),
         radius=20,
-        outline=(226, 232, 240),
+        outline=(203, 213, 225),
         width=2,
     )
 
-    left_x = 68
-    header_y = 70
-    logo_box_size = 76
+    left_x = 64
+    header_y = 58
+    logo_box_size = 70
     draw.rounded_rectangle(
         (left_x, header_y, left_x + logo_box_size, header_y + logo_box_size),
         radius=16,
@@ -351,7 +363,7 @@ def compose_linkedin_poster(
 
     logo_img = fetch_brand_logo(brand_name, article_url=article_url, session=session)
     if logo_img is not None:
-        inner_size = 54
+        inner_size = 50
         resized_logo = ImageOps.contain(logo_img, (inner_size, inner_size))
         logo_bg = Image.new("RGBA", resized_logo.size, (255, 255, 255, 255))
         logo_bg.alpha_composite(resized_logo)
@@ -360,88 +372,109 @@ def compose_linkedin_poster(
         canvas.paste(logo_bg.convert("RGB"), (lx, ly))
     else:
         monogram = (brand_name[:2] if brand_name else "AI").upper()
-        mono_font = _load_font(28, bold=True)
+        mono_font = _load_font(26, bold=True)
         bbox = draw.textbbox((0, 0), monogram, font=mono_font)
         mx = left_x + (logo_box_size - (bbox[2] - bbox[0])) // 2
         my = header_y + (logo_box_size - (bbox[3] - bbox[1])) // 2 - 4
         draw.text((mx, my), monogram, font=mono_font, fill=accent)
 
     pill_text = f"{brand_name.upper()}  •  AI BRIEFING" if brand_name else "AI & TECH BRIEFING"
-    pill_font = _load_font(17, bold=True)
+    pill_font = _load_font(16, bold=True)
     pill_bbox = draw.textbbox((0, 0), pill_text, font=pill_font)
-    pill_x = left_x + logo_box_size + 18
-    pill_w = (pill_bbox[2] - pill_bbox[0]) + 30
-    pill_h = 38
+    pill_x = left_x + logo_box_size + 16
+    pill_w = (pill_bbox[2] - pill_bbox[0]) + 28
+    pill_h = 36
     pill_y = header_y + (logo_box_size - pill_h) // 2
     draw.rounded_rectangle(
         (pill_x, pill_y, pill_x + pill_w, pill_y + pill_h),
-        radius=19,
+        radius=18,
         fill=soft_accent_bg,
         outline=accent,
         width=1,
     )
     draw.text(
-        (pill_x + 15, pill_y + 9),
+        (pill_x + 14, pill_y + 8),
         pill_text,
         font=pill_font,
         fill=accent,
     )
 
     clean_headline = " ".join(headline.split()).strip() or "Daily AI & Emerging Tech Briefing"
-    text_max_w = 610
-    headline_font = _load_font(42, bold=True)
-    lines = _wrap_text(draw, clean_headline, headline_font, text_max_w, max_lines=4)
-    if len(lines) >= 4:
-        headline_font = _load_font(36, bold=True)
+    text_max_w = 580
+    headline_font = _load_font(38, bold=True)
+    lines = _wrap_text(draw, clean_headline, headline_font, text_max_w, max_lines=3)
+    if len(lines) >= 3 and len(clean_headline) > 58:
+        headline_font = _load_font(33, bold=True)
         lines = _wrap_text(draw, clean_headline, headline_font, text_max_w, max_lines=4)
 
-    line_y = 196
-    line_gap = 14
+    headline_start_y = 156
+    line_y = headline_start_y
+    line_gap = 10
     for line in lines:
-        draw.text((left_x, line_y), line, font=headline_font, fill=(15, 23, 42))
+        draw.text((left_x + 14, line_y), line, font=headline_font, fill=(15, 23, 42))
         bbox = draw.textbbox((0, 0), line, font=headline_font)
         line_y += (bbox[3] - bbox[1]) + line_gap
 
-    # Clean light #hashtag topic chips below headline to balance card layout
+    # Crisp accent bar alongside the headline
+    draw.rounded_rectangle(
+        (left_x, headline_start_y + 4, left_x + 5, max(headline_start_y + 36, line_y - 4)),
+        radius=3,
+        fill=accent,
+    )
+
+    clean_sub = " ".join(subtitle.split()).strip()
+    if clean_sub:
+        sub_font = _load_font(19, bold=False)
+        sub_lines = _wrap_text(draw, clean_sub, sub_font, text_max_w, max_lines=3)
+        sub_y = line_y + 10
+        for s_line in sub_lines:
+            if sub_y > 410:
+                break
+            draw.text((left_x, sub_y), s_line, font=sub_font, fill=(71, 85, 105))
+            s_bbox = draw.textbbox((0, 0), s_line, font=sub_font)
+            sub_y += (s_bbox[3] - s_bbox[1]) + 7
+        line_y = sub_y
+
+    # Clean light #hashtag topic chips below headline/subtitle
     clean_tags = [
         tag if tag.startswith("#") else f"#{tag}"
         for raw in topic_tags
         if (tag := raw.strip())
     ][:3]
     if clean_tags:
-        tag_font = _load_font(16, bold=True)
+        tag_font = _load_font(15, bold=True)
         tag_x = left_x
-        tag_y = min(line_y + 18, 435)
+        tag_y = min(max(line_y + 14, 340), 438)
         for tag_label in clean_tags:
             t_bbox = draw.textbbox((0, 0), tag_label, font=tag_font)
-            t_w = (t_bbox[2] - t_bbox[0]) + 24
-            if tag_x + t_w > 680:
+            t_w = (t_bbox[2] - t_bbox[0]) + 22
+            if tag_x + t_w > 646:
                 break
             draw.rounded_rectangle(
-                (tag_x, tag_y, tag_x + t_w, tag_y + 34),
-                radius=17,
-                fill=(241, 245, 249),
+                (tag_x, tag_y, tag_x + t_w, tag_y + 32),
+                radius=16,
+                fill=(248, 250, 252),
                 outline=(203, 213, 225),
                 width=1,
             )
-            draw.text((tag_x + 12, tag_y + 7), tag_label, font=tag_font, fill=(51, 65, 85))
+            draw.text((tag_x + 11, tag_y + 6), tag_label, font=tag_font, fill=(51, 65, 85))
             tag_x += t_w + 10
 
-    draw.line([(left_x, 492), (680, 492)], fill=(226, 232, 240), width=2)
+    draw.line([(left_x, 496), (646, 496)], fill=(226, 232, 240), width=2)
     date_dt = published_at or datetime.now(timezone.utc)
     date_label = date_dt.strftime("%b %d, %Y")
     footer_parts = [p for p in (source_name.strip(), date_label) if p]
     footer_text = "  •  ".join(footer_parts)
     footer_font = _load_font(18, bold=False)
-    draw.text((left_x, 510), footer_text, font=footer_font, fill=(100, 116, 139))
+    draw.text((left_x, 514), footer_text, font=footer_font, fill=(100, 116, 139))
 
     clean_cta = " ".join(author_cta.split()).strip()
     if clean_cta:
         cta_font = _load_font(18, bold=True)
         cta_bbox = draw.textbbox((0, 0), clean_cta, font=cta_font)
-        cta_y = 556
-        cta_h = 46
-        cta_w = min(612, (cta_bbox[2] - cta_bbox[0]) + 54)
+        cta_y = 558
+        cta_h = 48
+        cta_w = min(582, (cta_bbox[2] - cta_bbox[0]) + 56)
         draw.rounded_rectangle(
             (left_x, cta_y, left_x + cta_w, cta_y + cta_h),
             radius=14,
@@ -456,7 +489,7 @@ def compose_linkedin_poster(
             (dot_cx - dot_r, dot_cy - dot_r, dot_cx + dot_r, dot_cy + dot_r),
             fill=accent,
         )
-        draw.text((left_x + 34, cta_y + 12), clean_cta, font=cta_font, fill=(15, 23, 42))
+        draw.text((left_x + 34, cta_y + 13), clean_cta, font=cta_font, fill=(15, 23, 42))
 
     out = BytesIO()
     canvas.save(out, format="JPEG", quality=95)
@@ -595,6 +628,7 @@ def generate_post_image(
     *,
     output_dir: str | Path = DEFAULT_OUTPUT_DIR,
     poster_headline: str = "",
+    poster_subtitle: str = "",
     brand_name: str = "",
     source_name: str = "",
     article_url: str = "",
@@ -686,6 +720,7 @@ def generate_post_image(
         compose_linkedin_poster(
             raw_bytes,
             headline=poster_headline,
+            subtitle=poster_subtitle,
             brand_name=brand_name,
             source_name=source_name,
             article_url=article_url,
@@ -710,16 +745,18 @@ def generate_post_image(
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     sample_prompt = (
-        "Bright white and soft sky-blue daylight architectural illustration of digital "
-        "cryptography shields and interlocking verification keys floating above clean studio blocks"
+        "High-detail editorial tech photography inside a bright sunlit Silicon Valley engineering lab, "
+        "sleek clear optical crystal security prism resting on brushed anodized aluminum vault hardware, "
+        "soft natural daylight, crisp silver and white tones, shallow depth of field"
     )
     generated = generate_post_image(
         sample_prompt,
         poster_headline="OpenAI & Anthropic Address Cryptography Research",
+        poster_subtitle="Joint security guidance addresses emerging vulnerabilities and urges faster migration to modern standards.",
         brand_name="OpenAI",
         source_name="OpenAI News",
         article_url="https://openai.com/index/joint-statement-recent-advances-cryptography",
-        topic_tags=("AI", "Security", "Cryptography"),
+        topic_tags=("#OpenAI", "#Cybersecurity", "#AI"),
     )
     print(
         f"Generated image: path={generated.file_path}, provider={generated.provider}, "

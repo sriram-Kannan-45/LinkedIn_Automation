@@ -25,7 +25,7 @@ MAX_POST_CHARS = 2800
 MIN_IMAGE_PROMPT_CHARS = 25
 MAX_IMAGE_PROMPT_CHARS = 500
 DEFAULT_TEMPERATURE = 0.4
-DEFAULT_MAX_TOKENS = 2048
+DEFAULT_MAX_TOKENS = 3072
 
 _URL_PATTERN = re.compile(r"https?://[^\s<>()\[\]\"']+", re.IGNORECASE)
 _HASHTAG_PATTERN = re.compile(r"#[A-Za-z][A-Za-z0-9_]{1,40}")
@@ -140,6 +140,7 @@ class GeneratedPost:
     model_used: str
     hashtags: tuple[str, ...]
     poster_headline: str = ""
+    poster_subtitle: str = ""
     brand_name: str = ""
 
 
@@ -148,6 +149,7 @@ SYSTEM_PROMPT = """You are a senior AI technology editor writing for a global, U
 Return a single JSON object with exactly these keys:
 - "post_text": string
 - "poster_headline": short 5 to 10 word headline summarizing the core news for a visual poster card (plain text, no quotes or emojis)
+- "poster_subtitle": crisp 10 to 18 word summary explaining the practical engineering or business takeaway (plain text, no quotes)
 - "brand_name": primary AI company or organization featured in the news (e.g., "OpenAI", "Anthropic", "NVIDIA", "Google", "DeepMind", "Hugging Face", "Microsoft", "Meta"), or "" if none
 - "image_prompt": string
 - "hashtags": array of 3 to 5 hashtag strings (each starting with #)
@@ -164,11 +166,11 @@ Rules for "post_text":
 4. Keep total length between 450 and 1,600 characters (strictly under 2,800 characters).
 
 Rules for "image_prompt":
-1. Describe a clean, bright, minimalist corporate editorial tech illustration on a crisp white, ivory, or soft pastel sky-blue studio background with warm daylight lighting.
-2. Directly illustrate the specific technology or subject from the article (for example: browser workflow cards, cryptography key and shield architecture, GPU compute wafer modules, or document retrieval pipelines) — never generic unrelated shapes.
-3. Use ONLY bright, clean, airy color descriptions (white, light gray, sky blue, mint, warm amber accents, daylight).
+1. Describe a rich, high-detail, magazine-quality editorial tech photograph or photorealistic 3D architectural studio scene in bright natural daylight (Wired, Bloomberg Businessweek, or Apple design studio aesthetic).
+2. Directly visualize the concrete technology or scene from the article with authentic physical detail (for example: precision silicon die & optical interconnects in a sunlit cleanroom, modern daylight engineering glass workspace with clean analytical charts on a sleek monitor, or sculpted crystal cryptographic prism & anodized aluminum vault hardware) — never toy blocks, flat clip-art, or empty minimalist shapes.
+3. Specify bright natural lighting, crisp silver/white/sky-blue daylight tones, glass and brushed metal textures, and shallow depth of field.
 4. Never use dark, black, night, neon, moody, border, text, letters, or logo keywords (logos and headline text are added separately by software).
-5. Keep it concise (50 to 320 characters)."""
+5. Keep it detailed and concise (100 to 360 characters)."""
 
 
 def _build_user_prompt(article: NewsArticle) -> str:
@@ -211,16 +213,27 @@ def _sanitize_plain_text(text: str) -> str:
 
 
 def _sanitize_bright_image_prompt(prompt: str) -> str:
-    """Strip dark/negative style triggers and ensure bright daylight editorial framing."""
+    """Strip dark/simple style triggers and ensure rich bright editorial photography."""
     cleaned = _NEGATIVE_DARK_CLAUSE_PATTERN.sub("", prompt)
     for pattern, replacement in _DARK_WORD_REPLACEMENTS:
         cleaned = pattern.sub(replacement, cleaned)
+    cleaned = re.sub(
+        r"\b(?:minimalist|simple|flat\s+vector|cartoon|clipart|pastel)\b",
+        "refined editorial",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
     cleaned = " ".join(cleaned.replace(" ,", ",").split()).strip(" ,.")
     if not cleaned:
         return ""
     lowered = cleaned.lower()
-    if not any(word in lowered for word in ("white", "bright", "daylight", "ivory", "pastel")):
-        cleaned = f"Clean bright white and soft sky-blue daylight editorial illustration of {cleaned}"
+    if not any(word in lowered for word in ("white", "bright", "daylight", "ivory", "sunlit")):
+        cleaned = f"Sunlit bright white and cool silver editorial studio scene of {cleaned}"
+    if not any(word in lowered for word in ("photograph", "photorealistic", "editorial", "depth of field", "studio")):
+        cleaned = (
+            f"{cleaned}, high-detail editorial tech photography, brushed aluminum and optical glass "
+            "textures, crisp natural daylight, shallow depth of field"
+        )
     return cleaned
 
 
@@ -291,9 +304,11 @@ def validate_generated_post(
     model_used: str,
     raw_hashtags: Sequence[str] = (),
     poster_headline: str = "",
+    poster_subtitle: str = "",
     brand_name: str = "",
     article_title: str = "",
     article_source: str = "",
+    article_summary: str = "",
     matched_keywords: Sequence[str] = (),
 ) -> GeneratedPost:
     """Validate generated post content, source URL integrity, and image prompt."""
@@ -395,17 +410,23 @@ def validate_generated_post(
     if len(clean_headline) > 95:
         clean_headline = clean_headline[:92].rsplit(" ", 1)[0].strip() + "..."
 
+    clean_subtitle = _sanitize_plain_text(poster_subtitle or article_summary)
+    clean_subtitle = " ".join(clean_subtitle.split()).strip(" \"'")
+    if len(clean_subtitle) > 135:
+        clean_subtitle = clean_subtitle[:132].rsplit(" ", 1)[0].strip() + "..."
+
     return GeneratedPost(
         post_text=clean_post,
         image_prompt=clean_image_prompt,
         model_used=model_used,
         hashtags=hashtags,
         poster_headline=clean_headline,
+        poster_subtitle=clean_subtitle,
         brand_name=resolved_brand,
     )
 
 
-def _parse_groq_payload(raw_content: str) -> tuple[str, str, list[str], str, str]:
+def _parse_groq_payload(raw_content: str) -> tuple[str, str, list[str], str, str, str]:
     cleaned = _strip_json_wrappers(raw_content)
     try:
         payload = json.loads(cleaned)
@@ -419,6 +440,7 @@ def _parse_groq_payload(raw_content: str) -> tuple[str, str, list[str], str, str
     image_prompt = payload.get("image_prompt")
     hashtags = payload.get("hashtags", [])
     poster_headline = payload.get("poster_headline", "")
+    poster_subtitle = payload.get("poster_subtitle", "")
     brand_name = payload.get("brand_name", "")
 
     if not isinstance(post_text, str) or not isinstance(image_prompt, str):
@@ -429,10 +451,19 @@ def _parse_groq_payload(raw_content: str) -> tuple[str, str, list[str], str, str
         hashtags = []
     if not isinstance(poster_headline, str):
         poster_headline = ""
+    if not isinstance(poster_subtitle, str):
+        poster_subtitle = ""
     if not isinstance(brand_name, str):
         brand_name = ""
 
-    return post_text, image_prompt, hashtags, poster_headline, brand_name
+    return (
+        post_text,
+        image_prompt,
+        hashtags,
+        poster_headline,
+        poster_subtitle,
+        brand_name,
+    )
 
 
 def _create_groq_client(api_key: str | None = None) -> Groq:
@@ -481,9 +512,14 @@ def generate_linkedin_post(
                 ],
             )
             raw_content = completion.choices[0].message.content or ""
-            post_text, image_prompt, hashtags, poster_headline, brand_name = _parse_groq_payload(
-                raw_content
-            )
+            (
+                post_text,
+                image_prompt,
+                hashtags,
+                poster_headline,
+                poster_subtitle,
+                brand_name,
+            ) = _parse_groq_payload(raw_content)
             return validate_generated_post(
                 post_text,
                 image_prompt,
@@ -491,9 +527,11 @@ def generate_linkedin_post(
                 model_used=candidate_model,
                 raw_hashtags=hashtags,
                 poster_headline=poster_headline,
+                poster_subtitle=poster_subtitle,
                 brand_name=brand_name,
                 article_title=article.title,
                 article_source=article.source,
+                article_summary=article.summary,
                 matched_keywords=article.matched_keywords,
             )
         except (GroqError, PostGenerationError, PostValidationError, IndexError, AttributeError) as exc:

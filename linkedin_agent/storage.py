@@ -113,7 +113,7 @@ class AgentStorage:
                     post_text TEXT NOT NULL,
                     image_prompt TEXT,
                     image_path TEXT,
-                    status TEXT NOT NULL CHECK (status IN ('pending', 'published', 'failed')),
+                    status TEXT NOT NULL CHECK (status IN ('pending', 'published', 'test_published', 'failed')),
                     linkedin_post_urn TEXT,
                     error_message TEXT,
                     created_at TEXT NOT NULL,
@@ -125,11 +125,56 @@ class AgentStorage:
                 ON posts(published_date)
                 WHERE status = 'published';
 
+                DROP INDEX IF EXISTS idx_posts_one_published_per_article;
                 CREATE UNIQUE INDEX IF NOT EXISTS idx_posts_one_published_per_article
                 ON posts(article_id)
-                WHERE status = 'published';
+                WHERE status IN ('published', 'test_published');
                 """
             )
+        self._migrate_posts_status_constraint_if_needed()
+
+    def _migrate_posts_status_constraint_if_needed(self) -> None:
+        """Upgrade legacy posts CHECK constraint to also allow 'test_published' rows."""
+        row = self._conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'posts'"
+        ).fetchone()
+        if row is None or "test_published" in str(row["sql"]):
+            return
+
+        self._conn.execute("PRAGMA foreign_keys = OFF;")
+        try:
+            with self._conn:
+                self._conn.executescript(
+                    """
+                    CREATE TABLE posts_new (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        article_id INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+                        article_url TEXT NOT NULL,
+                        post_text TEXT NOT NULL,
+                        image_prompt TEXT,
+                        image_path TEXT,
+                        status TEXT NOT NULL CHECK (status IN ('pending', 'published', 'test_published', 'failed')),
+                        linkedin_post_urn TEXT,
+                        error_message TEXT,
+                        created_at TEXT NOT NULL,
+                        published_at TEXT,
+                        published_date TEXT
+                    );
+                    INSERT INTO posts_new SELECT * FROM posts;
+                    DROP TABLE posts;
+                    ALTER TABLE posts_new RENAME TO posts;
+
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_posts_one_published_per_day
+                    ON posts(published_date)
+                    WHERE status = 'published';
+
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_posts_one_published_per_article
+                    ON posts(article_id)
+                    WHERE status IN ('published', 'test_published');
+                    """
+                )
+        finally:
+            self._conn.execute("PRAGMA foreign_keys = ON;")
 
     def save_articles(
         self,
@@ -188,7 +233,7 @@ class AgentStorage:
             SELECT a.url, a.title
             FROM posts p
             JOIN articles a ON a.id = p.article_id
-            WHERE p.status = 'published'
+            WHERE p.status IN ('published', 'test_published')
             ORDER BY p.published_at DESC, p.id DESC
             LIMIT ?
             """,
@@ -215,7 +260,7 @@ class AgentStorage:
             FROM articles a
             WHERE NOT EXISTS (
                 SELECT 1 FROM posts p
-                WHERE p.article_id = a.id AND p.status = 'published'
+                WHERE p.article_id = a.id AND p.status IN ('published', 'test_published')
             )
             AND (
                 SELECT COUNT(*) FROM posts p
@@ -277,12 +322,13 @@ class AgentStorage:
         image_prompt: str | None = None,
         image_path: str | None = None,
         created_at: datetime | None = None,
+        ignore_daily_limit: bool = False,
     ) -> int:
         """Create a pending post record after verifying today's daily limit is unused."""
         now_dt = created_at or datetime.now(timezone.utc)
         if now_dt.tzinfo is None:
             now_dt = now_dt.replace(tzinfo=timezone.utc)
-        if self.has_posted_today(now_dt.astimezone(POST_TIMEZONE).date()):
+        if not ignore_daily_limit and self.has_posted_today(now_dt.astimezone(POST_TIMEZONE).date()):
             raise DailyPostLimitError(
                 "A post has already been published today; daily limit is 1 post per day."
             )
@@ -314,6 +360,7 @@ class AgentStorage:
         linkedin_post_urn: str,
         *,
         published_at: datetime | None = None,
+        is_manual_test: bool = False,
     ) -> None:
         """Mark a pending post as published, enforcing daily and per-article uniqueness."""
         urn = linkedin_post_urn.strip()
@@ -325,19 +372,20 @@ class AgentStorage:
             pub_dt = pub_dt.replace(tzinfo=timezone.utc)
         pub_dt_utc = pub_dt.astimezone(timezone.utc)
         pub_date = pub_dt.astimezone(POST_TIMEZONE).date().isoformat()
+        target_status = "test_published" if is_manual_test else "published"
         try:
             with self._conn:
                 cursor = self._conn.execute(
                     """
                     UPDATE posts
-                    SET status = 'published',
+                    SET status = ?,
                         linkedin_post_urn = ?,
                         error_message = NULL,
                         published_at = ?,
                         published_date = ?
                     WHERE id = ?
                     """,
-                    (urn, pub_dt_utc.isoformat(), pub_date, post_id),
+                    (target_status, urn, pub_dt_utc.isoformat(), pub_date, post_id),
                 )
         except sqlite3.IntegrityError as exc:
             raise DailyPostLimitError(

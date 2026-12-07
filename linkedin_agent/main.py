@@ -93,12 +93,13 @@ def run_daily_pipeline(
     output_dir: str | Path = DEFAULT_OUTPUT_DIR,
     max_age_hours: int = 72,
     dry_run: bool = False,
+    force_live: bool = False,
 ) -> PipelineOutcome:
     """Execute one daily news-to-LinkedIn run with validation, storage, and safety checks."""
     load_dotenv()
 
     with AgentStorage(db_path) as db:
-        if db.has_posted_today():
+        if db.has_posted_today() and not force_live and not dry_run:
             logger.info("A post has already been published today; skipping run.")
             return PipelineOutcome(status="skipped_already_posted")
 
@@ -153,6 +154,7 @@ def run_daily_pipeline(
                 generated_post.image_prompt,
                 output_dir=output_dir,
                 poster_headline=generated_post.poster_headline or chosen.article.title,
+                poster_subtitle=generated_post.poster_subtitle,
                 brand_name=generated_post.brand_name,
                 source_name=chosen.article.source,
                 article_url=chosen.article.url,
@@ -183,6 +185,7 @@ def run_daily_pipeline(
             generated_post.post_text,
             image_prompt=generated_post.image_prompt,
             image_path=str(generated_image.file_path),
+            ignore_daily_limit=force_live,
         )
         try:
             pub_result = publish_image_post(
@@ -194,7 +197,7 @@ def run_daily_pipeline(
             db.mark_post_failed(post_id, str(exc))
             raise PipelineExecutionError(f"LinkedIn publishing failed: {exc}") from exc
 
-        db.mark_post_published(post_id, pub_result.post_urn)
+        db.mark_post_published(post_id, pub_result.post_urn, is_manual_test=force_live)
         logger.info("Successfully published LinkedIn post: %s", pub_result.post_urn)
         return PipelineOutcome(
             status="published",
@@ -213,6 +216,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--dry-run",
         action="store_true",
         help="Collect news, generate post & image, and verify LinkedIn credentials without posting.",
+    )
+    parser.add_argument(
+        "--force-live",
+        action="store_true",
+        help="Publish a manual test post live even if today's automated post already ran.",
     )
     parser.add_argument(
         "--db-path",
@@ -245,6 +253,7 @@ def main(argv: list[str] | None = None) -> int:
             output_dir=args.output_dir,
             max_age_hours=args.max_age_hours,
             dry_run=args.dry_run,
+            force_live=args.force_live,
         )
     except Exception as exc:
         logger.error("Daily pipeline failed: %s", exc)
